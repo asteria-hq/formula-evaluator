@@ -8,8 +8,8 @@ matters is that a run exceeding its budget is *killed*, not merely reported.
 import resource
 
 import pytest
-from conftest import WorkbookFactory
-from evaluate import EvaluationError, UnsupportedFunctionError
+from conftest import TableWorkbookFactory, WorkbookFactory
+from evaluate import EvaluationError, ModelBuildError, UnsupportedFunctionError
 from runner import EvaluationTimeoutError, _apply_memory_ceiling, run_evaluation
 
 
@@ -84,3 +84,11 @@ class TestErrorsCrossThePipe:
     def test_evaluation_error_message_survives(self, simple_workbook: bytes) -> None:
         with pytest.raises(EvaluationError, match="above the 1 limit"):
             run_evaluation(60.0, data=simple_workbook, max_formula_cells=1)
+
+    def test_model_build_failure_keeps_its_fields(
+        self, table_workbook: TableWorkbookFactory
+    ) -> None:
+        data = table_workbook({"A1": "=SUM(Sales[Missing])"})
+        with pytest.raises(ModelBuildError) as exc:
+            run_evaluation(60.0, data=data, max_formula_cells=10_000)
+        assert (exc.value.exception, exc.value.features) == ("FormulaError", ["Excel tables"])

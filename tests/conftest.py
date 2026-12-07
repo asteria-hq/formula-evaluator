@@ -74,3 +74,49 @@ def simple_workbook(workbook_factory: WorkbookFactory) -> bytes:
             }
         }
     )
+
+
+# Builds a workbook with an Excel table: summary formulas (dict) + table options -> bytes.
+TableWorkbookFactory = Callable[..., bytes]
+
+
+@pytest.fixture
+def table_workbook(tmp_path: Path) -> TableWorkbookFactory:
+    """A ``Sales`` table on ``Journal`` (A1:C4 with a total row), plus formulas.
+
+    Rows are EMEA 100/10 and APAC 200/20; the total row sums ``Amount`` in B4.
+    ``calculated`` adds a fourth column ``Double`` whose formula is ``[@Amount]*2``.
+    The engine cannot read any of these references as written, which is the case
+    the translation exists for.
+    """
+
+    def build(summary: dict[str, str] | None = None, *, calculated: bool = False) -> bytes:
+        path = tmp_path / "tables.xlsx"
+        wb = xlsxwriter.Workbook(str(path))
+        journal = wb.add_worksheet("Journal")
+        columns: list[dict[str, str]] = [
+            {"header": "Region", "total_string": "Total"},
+            {"header": "Amount", "total_function": "sum"},
+            {"header": "Tax"},
+        ]
+        if calculated:
+            columns.append({"header": "Double", "formula": "=[@Amount]*2"})
+        journal.add_table(
+            0,
+            0,
+            3,
+            len(columns) - 1,
+            {
+                "name": "Sales",
+                "total_row": True,
+                "data": [["EMEA", 100, 10], ["APAC", 200, 20]],
+                "columns": columns,
+            },
+        )
+        sheet = wb.add_worksheet("Summary")
+        for ref, formula in (summary or {}).items():
+            sheet.write_formula(ref, formula)
+        wb.close()
+        return path.read_bytes()
+
+    return build

@@ -1,0 +1,102 @@
+Modification of formulas 1.3.4, made by Asteria Labs on 7 December 2026.
+
+Makes three criteria and operator results match Excel:
+
+1. A bare "<>" criterion in COUNTIF(S), SUMIF(S), AVERAGEIF(S), MAXIFS and
+   MINIFS matches non-blank cells, and a bare "=" matches blank cells. Both
+   were compared as literal text, so they matched nothing.
+2. A "<>x" criterion matches every cell that "=x" does not, blank cells and
+   cells of other types included. It matched only cells of the same type as x.
+3. A run of signs with an even number of minuses, such as "--x", converts its
+   operand to a number, as each minus does in Excel. The run was folded into a
+   unary plus, which leaves TRUE and FALSE unchanged, so SUMPRODUCT(--(r="a"))
+   returned 0.
+
+Applied to the installed package by apply_patches.sh.
+
+diff --git a/formulas/functions/__init__.py b/formulas/functions/__init__.py
+index 2dd2e7e..1e25810 100644
+--- a/formulas/functions/__init__.py
++++ b/formulas/functions/__init__.py
+@@ -317,6 +317,16 @@ _re_condition = re.compile('(?<!~)[?*]')
+ 
+ 
+ def __xfilter(test_range, condition):
++    if isinstance(condition, str) and condition in ('=', '<>'):
++        # A bare `=` matches blank cells and a bare `<>` non-blank ones.
++        empty = np.vectorize(lambda v: v is sh.EMPTY, otypes=[bool])(
++            test_range['value']
++        )
++        return empty if condition == '=' else ~empty
++    if isinstance(condition, str) and condition.startswith('<>'):
++        # `<>x` matches every cell that `=x` does not, blanks and other types
++        # included.
++        return ~__xfilter(test_range, '=' + condition[2:])
+     from .operators import LOGIC_OPERATORS
+     operator = '='
+     if isinstance(condition, str):
+@@ -390,7 +400,7 @@ _xfilter = np.vectorize(_xfilter, otypes=[object], excluded={0, 1, 2})
+ def xfilter(accumulator, test_range, condition, operating_range=None):
+     operating_range = test_range if operating_range is None else operating_range
+     # noinspection PyTypeChecker
+-    test_range = {'raw': replace_empty(test_range, '')}
++    test_range = {'raw': replace_empty(test_range, ''), 'value': test_range}
+     res = _xfilter(accumulator, operating_range, [test_range], condition)
+     return res.view(Array)
+ 
+@@ -405,7 +415,9 @@ def xfilters(accumulator, operating_range, test_range, condition, *args):
+     operating_range = test_range if operating_range is None else operating_range
+ 
+     # noinspection PyTypeChecker
+-    test_ranges = [{'raw': replace_empty(v, '')} for v in test_ranges]
++    test_ranges = [
++        {'raw': replace_empty(v, ''), 'value': v} for v in test_ranges
++    ]
+     res = _xfilter(
+         accumulator, operating_range, test_ranges, condition, *args[1::2]
+     )
+diff --git a/formulas/functions/operators.py b/formulas/functions/operators.py
+index 3971241..ef19da6 100644
+--- a/formulas/functions/operators.py
++++ b/formulas/functions/operators.py
+@@ -25,6 +25,7 @@ OPERATORS.update({k: numeric_wrap(v) for k, v in {
+     '+': lambda x, y: x + y,
+     '-': lambda x, y: x - y,
+     'U-': lambda x: -x,
++    'U--': lambda x: x,  # Double negation: the numeric conversion alone.
+     '*': lambda x, y: x * y,
+     '/': lambda x, y: (x / y) if y else Error.errors['#DIV/0!'],
+     '^': lambda x, y: x ** y,
+diff --git a/formulas/tokens/operator.py b/formulas/tokens/operator.py
+index 9897c56..8cded56 100644
+--- a/formulas/tokens/operator.py
++++ b/formulas/tokens/operator.py
+@@ -56,6 +56,8 @@ class Operator(Token):
+         expr, name = [t.get_expr for t in tokens], self.name
+         if name == '%':
+             expr = '{}%'.format(*expr)
++        elif name == 'u+' and self.attr.get('to_number'):
++            expr = '--{}'.format(*expr)
+         elif name in ('u-', 'u+'):
+             expr = '{}{}'.format(name[1], *expr)
+         elif name == '@':
+@@ -114,6 +116,8 @@ class Operator(Token):
+ 
+     def compile(self):
+         from ..functions.operators import OPERATORS
++        if self.name == 'u+' and self.attr.get('to_number'):
++            return OPERATORS['U--']
+         return OPERATORS[self.name.upper()]
+ 
+ 
+@@ -152,5 +156,9 @@ class OperatorToken(Operator):
+     def process(self, match, context=None, parser=None):
+         attr = super(OperatorToken, self).process(match, context=context)
+         if 'sum_minus' in attr:
+-            attr['name'] = '-+'[attr['sum_minus'].count('-') % 2 == 0]
++            n_minus = attr['sum_minus'].count('-')
++            attr['name'] = '-+'[n_minus % 2 == 0]
++            # An even run of minus signs folds to `+`, but as a prefix it still
++            # converts its operand to a number: `--TRUE` is 1, `+TRUE` is TRUE.
++            attr['to_number'] = bool(n_minus)
+         return attr

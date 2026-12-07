@@ -6,7 +6,7 @@ from typing import Any
 
 import httpx
 import pytest
-from conftest import WorkbookFactory
+from conftest import TableWorkbookFactory, WorkbookFactory
 from fastapi.testclient import TestClient
 
 API_KEY = "test-secret-key"  # pragma: allowlist secret
@@ -116,6 +116,17 @@ class TestEvaluateEndpoint:
         detail = response.json()["detail"]
         assert detail["reason"] == "unsupported_functions"
         assert detail["functions"] == ["OFFSET"]
+
+    def test_model_build_failure_is_422_with_its_cause(
+        self, client: TestClient, table_workbook: TableWorkbookFactory
+    ) -> None:
+        response = post(client, table_workbook({"A1": "=SUM(Sales[Missing])"}))
+        assert response.status_code == 422
+        detail = response.json()["detail"]
+        assert detail["reason"] == "model_build_failed"
+        assert detail["exception"] == "FormulaError"
+        assert detail["features"] == ["Excel tables"]
+        assert "Sales[Missing]" in detail["message"]
 
     def test_timeout_maps_to_504(
         self, client: TestClient, monkeypatch: pytest.MonkeyPatch, simple_workbook: bytes

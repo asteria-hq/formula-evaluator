@@ -7,8 +7,13 @@ ENV PYTHONUNBUFFERED=1 \
 
 WORKDIR /app
 
-COPY requirements.txt ./
-RUN pip install --no-cache-dir -r requirements.txt
+COPY requirements.txt apply_patches.sh ./
+COPY patches ./patches
+# `patch` is only needed to build, so it leaves in the same layer it arrived in.
+RUN pip install --no-cache-dir -r requirements.txt \
+    && apt-get update && apt-get install -y --no-install-recommends patch \
+    && ./apply_patches.sh \
+    && apt-get purge -y patch && rm -rf /var/lib/apt/lists/*
 
 # Service code. evaluate.py is the only module that imports the engine.
 COPY app.py evaluate.py runner.py ./

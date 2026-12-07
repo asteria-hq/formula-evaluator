@@ -26,7 +26,7 @@ import logging
 import os
 import time
 
-from evaluate import EvaluationError, UnsupportedFunctionError
+from evaluate import EvaluationError, ModelBuildError, UnsupportedFunctionError
 from fastapi import FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field
 from runner import EvaluationTimeoutError, run_evaluation
@@ -163,6 +163,17 @@ def evaluate_endpoint(
             detail={
                 "reason": "unsupported_functions",
                 "functions": exc.names,
+                "message": str(exc),
+            },
+        ) from exc
+    except ModelBuildError as exc:
+        # Structured so the caller can say what in the file is the likely cause.
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "reason": "model_build_failed",
+                "exception": exc.exception,
+                "features": exc.features,
                 "message": str(exc),
             },
         ) from exc

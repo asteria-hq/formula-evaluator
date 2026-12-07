@@ -46,10 +46,11 @@ Two capabilities on one engine:
 | 401 | bad `X-API-Key` |
 | 413 | workbook above `FORMULA_EVALUATOR_MAX_BYTES` |
 | 422 | unreadable workbook, breached decompressed-size or formula-cell gate, an override that does not resolve, or unsupported functions (detail carries `functions`) |
+| 422 | the engine could not load the workbook: detail carries `reason: "model_build_failed"`, the engine's `exception` class, the `message`, and `features`, the constructs present that the engine handles poorly (`Excel tables`, `links to other workbooks`, `pivot tables`, `data connections`) |
 | 503 | no API key configured and `AUTH_DISABLED != 1` |
 | 504 | evaluation exceeded `FORMULA_EVALUATOR_TIMEOUT`; the child was killed |
 
-## Three engine behaviours the contract is built around
+## Four engine behaviours the contract is built around
 
 All probed against `formulas` 1.3.4 rather than taken from its docs.
 
@@ -69,7 +70,28 @@ Because two of them return plausible numbers, "did it produce a value" is not a 
 
 The scan covers **defined names as well as cell formulas**: a named range whose definition uses an unimplemented function is invisible to a cell-only walk, so that workbook would skip the gate and be evaluated anyway. String literals are stripped first, so `=CONCATENATE("SEQUENCE(1)")` is not mistaken for a call.
 
+**Excel table formulas do not parse, and SUBTOTAL is missing.** The engine fails the whole model on any structured reference (`Sales[Amount]`, `[@Amount]`, `Sales[[#Totals],[Amount]]`), and it does not implement `SUBTOTAL`, which every table total row stores. Before the engine loads the file, its copy is rewritten:
+
+- A structured reference becomes the A1 range it denotes, resolved against the table's position, header row, and total row. This covers `[#All]`, `[#Data]`, `[#Headers]`, `[#Totals]`, column ranges `[[A]:[B]]`, and this-row references. A this-row reference resolves only from a cell in the table's data rows.
+- `SUBTOTAL(n, ranges)` becomes the plain function it equals (`9` and `109` are `SUM`, `1` and `101` are `AVERAGE`, and so on) when `n` is a literal, every argument is a plain range, no row in a range is hidden, and no cell in a range is itself a `SUBTOTAL`. Under any other condition the two can differ, so the call stays as written and is refused by name.
+
+A reference that does not resolve exactly is left as written, so it is still refused rather than computed over a guess. Cell addresses and constant values are unchanged, so every address a caller asks about still resolves.
+
 **Errors are values.** `#DIV/0!`, `#REF!`, `#NAME?` come back as `XlError` objects and are serialised into the `error` field. A requested cell the model has no node for reports `#N/A` rather than being omitted, so absence is never read as zero.
+
+## Patches to `formulas`
+
+`patches/` holds changes to the pinned `formulas` release, and `apply_patches.sh` applies them to the installed package. The script skips a patch already applied, so running it twice is harmless, and fails when a patch does not apply cleanly, so bumping the pin without updating a patch fails the build rather than shipping the bug again. Each patch states at its top what it changes and when; `NOTICE` lists them.
+
+`formulas-1.3.4-excel-criteria.patch` makes three things match Excel:
+
+| Formula | Excel | Unpatched |
+|---|---|---|
+| `COUNTIFS(r,"<>")` (non-blank), `COUNTIFS(r,"=")` (blank) | counts | `0`: the bare operator was compared as literal text |
+| `COUNTIF(r,"<>x")` | every cell `=x` does not match, blanks and other types included | only cells of the same type as `x` |
+| `SUMPRODUCT(--(r="a"))` | count of matches | `0`: `--` folded into a unary `+`, which leaves `TRUE` and `FALSE` unchanged |
+
+`TestExcelCriteria` in `tests/test_evaluate.py` fails without the patch.
 
 ## Cost and trust gates
 
@@ -98,6 +120,7 @@ The first three are pre-flight — a zip directory read, then a cheap `openpyxl`
 
 ```bash
 python3.11 -m venv .venv && .venv/bin/pip install -r requirements.txt -r requirements-dev.txt
+PYTHON=.venv/bin/python ./apply_patches.sh
 .venv/bin/python -m pytest tests -v
 
 docker build --platform linux/amd64 -t formula-evaluator .

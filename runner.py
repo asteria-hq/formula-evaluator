@@ -15,9 +15,10 @@ runs ``def`` path operations in its threadpool, and signals are only deliverable
 on the main thread.
 
 The child returns a tagged ``("ok", result)`` / ``("error", kind, payload)`` tuple
-rather than raising through the pipe: ``UnsupportedFunctionError`` takes a list in
-its constructor, and exceptions with non-trivial ``__init__`` signatures do not
-survive pickling reliably.
+rather than raising through the pipe: ``UnsupportedFunctionError`` and
+``ModelBuildError`` take more than a message in their constructors, and
+exceptions with non-trivial ``__init__`` signatures do not survive pickling
+reliably.
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ from typing import Any
 from evaluate import (
     EvaluationError,
     EvaluationResult,
+    ModelBuildError,
     UnsupportedFunctionError,
     evaluate_workbook,
 )
@@ -69,6 +71,8 @@ def _worker(conn: Any, kwargs: dict[str, Any]) -> None:
         conn.send(("ok", evaluate_workbook(**kwargs)))
     except UnsupportedFunctionError as exc:
         conn.send(("error", "unsupported", exc.names))
+    except ModelBuildError as exc:
+        conn.send(("error", "model_build", (exc.exception, exc.detail, exc.features)))
     except EvaluationError as exc:
         conn.send(("error", "evaluation", str(exc)))
     except Exception as exc:  # noqa: BLE001 — an engine crash is still one request
@@ -96,10 +100,11 @@ def run_evaluation(timeout_seconds: float, **kwargs: Any) -> EvaluationResult:
     ``max_memory_bytes`` (optional) caps the child's address space; the rest of
     ``kwargs`` is forwarded to ``evaluate_workbook``.
 
-    Raises ``EvaluationTimeoutError``, ``UnsupportedFunctionError`` or
-    ``EvaluationError`` — the same exceptions the caller would have seen from a
-    direct call, reconstructed on this side of the pipe. A child killed by the
-    memory ceiling surfaces as ``EvaluationError`` via the EOF path below.
+    Raises ``EvaluationTimeoutError``, ``UnsupportedFunctionError``,
+    ``ModelBuildError`` or ``EvaluationError``: the same exceptions the caller
+    would have seen from a direct call, reconstructed on this side of the pipe.
+    A child killed by the memory ceiling surfaces as ``EvaluationError`` via the
+    EOF path below.
     """
     ctx = _context()
     parent_conn, child_conn = ctx.Pipe(duplex=False)
@@ -127,6 +132,8 @@ def run_evaluation(timeout_seconds: float, **kwargs: Any) -> EvaluationResult:
     _, kind, payload = message
     if kind == "unsupported":
         raise UnsupportedFunctionError(payload)
+    if kind == "model_build":
+        raise ModelBuildError(*payload)
     if kind == "evaluation":
         raise EvaluationError(payload)
     raise EvaluationError(payload)
